@@ -9,6 +9,11 @@ export type User = {
   work_start: string;
   work_end: string;
   checkin_minutes: number;
+  shortcut_key: string | null;
+  display_name: string;
+  daily_goal_minutes: number;
+  weekly_goal_minutes: number;
+  exam_date: string | null;
 };
 
 export type TaskStatus = "proposed" | "scheduled" | "started" | "done" | "inbox" | "skipped";
@@ -30,7 +35,7 @@ export type Task = {
   created_at: string;
 };
 
-export type ReminderKind = "prep" | "start" | "nudge" | "checkin" | "end" | "morning" | "evening";
+export type ReminderKind = "prep" | "start" | "nudge" | "checkin" | "end" | "morning" | "evening" | "timer";
 
 export type Reminder = {
   id: number;
@@ -48,4 +53,14 @@ export type ParsedTask = {
   est_minutes: number;
   priority: number;
   first_step: string;
+};
+
+export type TimeEntry = {
+  id: number;
+  user_id: string;
+  task_id: string | null;
+  label: string;
+  source: string;
+  started_at: string;
+  ended_at: string | null;
 };

@@ -17,6 +17,25 @@ type Category = { re: RegExp; minutes: number; first: string; steps: string[] };
 
 // Sıra önemli: ilk eşleşen kategori kullanılır
 const CATEGORIES: Category[] = [
+  // TUS çalışma türleri (önce bunlar denenir)
+  {
+    re: word("soru|deneme|test|vaka"),
+    minutes: 60,
+    first: "Soru kitabını aç, ilk 10 soruyu çöz",
+    steps: ["Soru kitabını aç", "İlk 10 soruyu süre tutarak çöz", "Yanlışları işaretle", "Yanlışların açıklamasını oku"],
+  },
+  {
+    re: word("tekrar|özet|not|flash|kart"),
+    minutes: 45,
+    first: "Notları aç, ilk başlığı yüksek sesle tekrar et",
+    steps: ["Notları aç", "İlk başlığı yüksek sesle tekrar et", "Bilmediğin 3 noktayı kartlara yaz", "Sonraki başlığa geç"],
+  },
+  {
+    re: word("dahiliye|pediatri|cerrahi|kadın doğum|küçük staj|anatomi|fizyoloji|biyokimya|mikrobiyoloji|patoloji|farmakoloji|histoloji|dermatoloji|kardiyo|nefro|endokrin|nöroloji|psikiyatri"),
+    minutes: 50,
+    first: "Kitabı ilgili ünitede aç, ilk sayfayı oku",
+    steps: ["Kitabı ilgili ünitede aç", "Sadece ilk alt başlığı oku", "3 anahtar bilgiyi not et", "5 soru çözerek pekiştir"],
+  },
   {
     re: word("ara|arama|telefon|randevu"),
     minutes: 10,

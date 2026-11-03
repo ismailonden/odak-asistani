@@ -8,6 +8,7 @@ import { buildProposal, commitBatch, dropBatch } from "@/lib/planner";
 import { cancelForTask, resetDaily } from "@/lib/reminders";
 import { sessionUser } from "@/lib/session";
 import { isValidHM, iso } from "@/lib/time";
+import { activeEntry, dayStart, startTimer, stopTimer, totals, weekStart } from "@/lib/timer";
 import type { Task, User } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -43,7 +44,15 @@ async function state(user: User) {
     await db().from("tasks").select("*").eq("user_id", user.id).eq("status", "inbox").order("created_at"),
   ) as Task[];
   const cfg = await config();
+  const [active, today, week] = await Promise.all([activeEntry(user), totals(user, dayStart(user)), totals(user, weekStart(user))]);
   return {
+    timer: {
+      active,
+      today: Math.round(today.total),
+      week: Math.round(week.total),
+      byTask: week.byTask.map((t) => ({ ...t, minutes: Math.round(t.minutes) })),
+      shortcutUrl: user.shortcut_key ? `${env.appUrl}/api/kisayol?k=${user.shortcut_key}` : null,
+    },
     user: {
       tz: user.tz,
       morning_time: user.morning_time.slice(0, 5),
@@ -51,6 +60,10 @@ async function state(user: User) {
       work_start: user.work_start.slice(0, 5),
       work_end: user.work_end.slice(0, 5),
       checkin_minutes: user.checkin_minutes,
+      display_name: user.display_name,
+      daily_goal_minutes: user.daily_goal_minutes,
+      weekly_goal_minutes: user.weekly_goal_minutes,
+      exam_date: user.exam_date,
     },
     google: {
       available: env.hasGoogle,
@@ -77,6 +90,10 @@ type Body = {
   taskId?: string;
   settings?: Partial<Record<"morning_time" | "evening_time" | "work_start" | "work_end", string>> & {
     checkin_minutes?: number;
+    display_name?: string;
+    daily_goal_minutes?: number;
+    weekly_goal_minutes?: number;
+    exam_date?: string | null;
   };
 };
 
@@ -130,6 +147,13 @@ export async function POST(req: Request) {
       return json(await state(user));
     }
 
+    case "timer_start":
+      await startTimer(user, { taskId: b.taskId || null, label: b.text, source: "panel" });
+      return json(await state(user));
+    case "timer_stop":
+      await stopTimer(user);
+      return json(await state(user));
+
     case "settings": {
       const s = b.settings ?? {};
       const patch: Record<string, string | number> = {};
@@ -141,6 +165,15 @@ export async function POST(req: Request) {
         }
       }
       if (s.checkin_minutes !== undefined) patch.checkin_minutes = Math.min(Math.max(Number(s.checkin_minutes) || 25, 10), 90);
+      if (s.display_name !== undefined) patch.display_name = String(s.display_name).trim().slice(0, 30) || "Zeynep";
+      if (s.daily_goal_minutes !== undefined) patch.daily_goal_minutes = Math.min(Math.max(Math.round(Number(s.daily_goal_minutes) || 0), 30), 16 * 60);
+      if (s.weekly_goal_minutes !== undefined) patch.weekly_goal_minutes = Math.min(Math.max(Math.round(Number(s.weekly_goal_minutes) || 0), 60), 100 * 60);
+      const patchNull: Record<string, string | null> = {};
+      if (s.exam_date !== undefined) {
+        if (s.exam_date && !/^\d{4}-\d{2}-\d{2}$/.test(s.exam_date)) return json({ error: "Sınav tarihi hatalı" }, 400);
+        patchNull.exam_date = s.exam_date || null;
+      }
+      if (Object.keys(patchNull).length) must(await db().from("users").update(patchNull).eq("id", user.id));
       must(await db().from("users").update(patch).eq("id", user.id));
       const fresh = await getUserById(user.id);
       if (patch.morning_time) await resetDaily(fresh, "morning");

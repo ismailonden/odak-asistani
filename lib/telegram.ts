@@ -52,6 +52,11 @@ export const kb = {
     [{ text: "🧩 Parçala", callback_data: `split:${id}` }],
   ],
   checkin: (id: string): Keyboard => [[{ text: "✅ Bitti", callback_data: `done:${id}` }]],
+  // Kronometre çalışırken
+  running: (taskId?: string | null): Keyboard =>
+    taskId
+      ? [[{ text: "✅ İş bitti", callback_data: `done:${taskId}` }, { text: "⏹️ Durdur", callback_data: "tstop:0" }]]
+      : [[{ text: "⏹️ Durdur", callback_data: "tstop:0" }]],
   end: (id: string): Keyboard => [
     [
       { text: "✅ Bitti", callback_data: `done:${id}` },

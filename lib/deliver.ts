@@ -3,6 +3,7 @@ import { ensureDaily } from "./reminders";
 import { getTask, inboxTasks, listText, todayTasks } from "./tasks";
 import { kb, sendMessage } from "./telegram";
 import { fmtHM } from "./time";
+import { activeEntry, fmtDur } from "./timer";
 import type { Reminder } from "./types";
 
 /**
@@ -17,7 +18,7 @@ export async function deliver(r: Reminder): Promise<"sent" | "cancelled"> {
   if (r.kind === "morning") {
     const today = await todayTasks(user);
     const inbox = await inboxTasks(user);
-    let text = "☀️ Günaydın! Bugün aklındaki her şeyi tek mesajda yaz, ben parçalayıp takvime yerleştireyim.";
+    let text = `☀️ Günaydın ${user.display_name || "Zeynep"}! Bugünkü hedef ${Math.round(user.daily_goal_minutes / 60 * 10) / 10} saat. Çalışacağın konuları tek mesajda yaz, takvime yerleştireyim.\nHadi, TUS'u başaracaksın! 💪`;
     if (today.length) text += `\n\nZaten planlı:\n${listText(user, today)}`;
     if (inbox.length) text += `\n\nBekleyenler: ${inbox.map((t) => t.title).join(", ")}`;
     await sendMessage(chat, text);
@@ -38,6 +39,17 @@ export async function deliver(r: Reminder): Promise<"sent" | "cancelled"> {
       await sendMessage(chat, text);
     }
     await ensureDaily(user, ["evening"]);
+    return "sent";
+  }
+
+  if (r.kind === "timer") {
+    const active = await activeEntry(user);
+    if (!active || active.id !== Number(r.payload?.entry)) return "cancelled";
+    const n = Number(r.payload?.n ?? 0);
+    const text = r.payload?.stale
+      ? `⏱️ ${active.label}: ${fmtDur(n)} oldu.\nHala çalışıyor musun? Unuttuysan durdur.`
+      : `⏱️ ${active.label} · ${fmtDur(n)}\nOdaktaysan devam. Dağıldıysan sorun değil, geri dön.`;
+    await sendMessage(chat, text, kb.running(active.task_id));
     return "sent";
   }
 

@@ -4,11 +4,12 @@ import { db, getOrCreateUser, getUserByChat, must } from "./db";
 import { env } from "./env";
 import { connectLink, deleteEvent, patchEvent } from "./google";
 import { buildProposal, commitBatch, dropBatch, proposalText, toParsed } from "./planner";
-import { addReminders, cancelForTask, ensureDaily, resetDaily, scheduleCheckins } from "./reminders";
+import { addReminders, cancelForTask, ensureDaily, resetDaily } from "./reminders";
 import { getTask, inboxTasks, listText, todayTasks, updateTask } from "./tasks";
 import { answerCallback, clearButtons, kb, sendMessage, sendTyping } from "./telegram";
 import { makeToken } from "./session";
 import { fmtHM, iso, isValidHM } from "./time";
+import { activeEntry, currentTask, dayStart, fmtDur, startTimer, stopTimer, totals, weekStart } from "./timer";
 import type { Task, User } from "./types";
 
 type TgUpdate = {
@@ -19,6 +20,9 @@ type TgUpdate = {
 const HELP = `Nasıl kullanılır:
 • Aklındaki işleri tek mesajda yaz ("raporu bitir, bankayı ara, 2 saat makale"). Ben parçalayıp boşluklara yerleştiririm.
 • /panel – web kontrol paneline giriş linki
+• /baslat [iş] – kronometreyi başlat (iş yazmazsan sıradaki iş)
+• /bitir – kronometreyi durdur
+• /sure – bugünün ve haftanın süre özeti
 • /bugun – bugünün planı
 • /simdi – şu an ne yapmalıyım?
 • /google – Google Takvim'i bağla
@@ -61,6 +65,21 @@ export async function handleUpdate(u: TgUpdate) {
       ]);
       return;
     }
+    case "/baslat": {
+      const cur = arg ? null : await currentTask(user);
+      const { entry, stopped } = await startTimer(user, { taskId: cur?.id ?? null, label: arg, source: "telegram" });
+      const prev = stopped ? `⏹️ ${stopped.entry.label}: ${fmtDur(stopped.minutes)}\n` : "";
+      await sendMessage(chatId, `${prev}⏱️ Başladı: ${entry.label}`, kb.running(entry.task_id));
+      return;
+    }
+    case "/bitir": {
+      const res = await stopTimer(user);
+      await sendMessage(chatId, res ? await stopText(user, res) : "Açık kronometre yok. /baslat ile başlatabilirsin.");
+      return;
+    }
+    case "/sure":
+      await sendMessage(chatId, await summaryText(user));
+      return;
     case "/yardim":
     case "/help":
       await sendMessage(chatId, HELP);
@@ -188,16 +207,34 @@ async function handleCallback(q: NonNullable<TgUpdate["callback_query"]>) {
     return;
   }
 
+  // ---- Kronometre butonları ----
+  if (action === "tstop") {
+    const res = await stopTimer(user);
+    if (!res) return sendMessage(chatId, "Kronometre zaten durmuş.");
+    const kbd = res.entry.task_id
+      ? [[{ text: "✅ İş bitti", callback_data: `done:${res.entry.task_id}` }, { text: "▶️ Devam", callback_data: `tgo:${res.entry.task_id}` }]]
+      : undefined;
+    await sendMessage(chatId, await stopText(user, res), kbd);
+    return;
+  }
+  if (action === "tgo") {
+    const { entry } = await startTimer(user, { taskId: id, source: "telegram" });
+    await sendMessage(chatId, `⏱️ Devam: ${entry.label}`, kb.running(entry.task_id));
+    return;
+  }
+
   // ---- Görev butonları ----
   const task = await getTask(user, id);
   if (!task) return;
   switch (action) {
     case "started":
       if (task.status !== "scheduled") return;
-      await updateTask(task.id, { status: "started", started_at: new Date().toISOString() });
-      await cancelForTask(task.id, ["prep", "start", "nudge"]);
-      await scheduleCheckins(user, task);
-      await sendMessage(chatId, `💪 Başladın, en zor kısım buydu. ${user.checkin_minutes} dk sonra yoklarım.`);
+      await startTimer(user, { taskId: task.id, source: "telegram" });
+      await sendMessage(
+        chatId,
+        `💪 Başladın, en zor kısım buydu.\n⏱️ Kronometre çalışıyor; ${user.checkin_minutes} dk'da bir saatine yazarım.`,
+        kb.running(task.id),
+      );
       return;
 
     case "snooze": {
@@ -242,6 +279,7 @@ async function handleCallback(q: NonNullable<TgUpdate["callback_query"]>) {
     }
 
     case "later":
+      if ((await activeEntry(user))?.task_id === task.id) await stopTimer(user);
       await cancelForTask(task.id);
       await updateTask(task.id, { status: "inbox", scheduled_start: null, scheduled_end: null, google_event_id: null });
       if (task.google_event_id) await deleteEvent(user, task.google_event_id);
@@ -252,6 +290,8 @@ async function handleCallback(q: NonNullable<TgUpdate["callback_query"]>) {
 
 async function finish(user: User, task: Task) {
   if (task.status === "done") return;
+  const active = await activeEntry(user);
+  const timed = active?.task_id === task.id ? await stopTimer(user) : null;
   const nowISO = new Date().toISOString();
   await updateTask(task.id, { status: "done", done_at: nowISO });
   await cancelForTask(task.id);
@@ -262,6 +302,38 @@ async function finish(user: User, task: Task) {
   const next = (await todayTasks(user)).find((t) => t.status === "scheduled" && Date.parse(t.scheduled_start!) > Date.now());
   await sendMessage(
     user.telegram_chat_id,
-    `✅ ${task.title} bitti!${next ? `\nSıradaki ${fmtHM(next.scheduled_start!, user.tz)}: ${next.title}. Arada su iç, biraz kalk.` : "\nBugünlük planlı iş kalmadı. 🎉"}`,
+    `✅ ${task.title} bitti!${timed ? ` ⏱️ ${fmtDur(timed.minutes)} çalıştın.` : ""}${next ? `\nSıradaki ${fmtHM(next.scheduled_start!, user.tz)}: ${next.title}. Arada su iç, biraz kalk.` : "\nBugünlük planlı iş kalmadı. 🎉"}`,
   );
+}
+
+export function motto(user: User) {
+  return `Hadi ${user.display_name || "Zeynep"}, TUS'u başaracaksın! 💪`;
+}
+
+async function goalLine(user: User) {
+  const today = await totals(user, dayStart(user));
+  const week = await totals(user, weekStart(user));
+  const left = Math.max(0, user.weekly_goal_minutes - week.total);
+  return `Bugün ${fmtDur(today.total)} / ${fmtDur(user.daily_goal_minutes)} · Hafta ${fmtDur(week.total)} / ${fmtDur(user.weekly_goal_minutes)}${left ? ` (kalan ${fmtDur(left)})` : " ✅"}`;
+}
+
+async function stopText(user: User, res: { entry: { label: string }; minutes: number }) {
+  return `⏹️ ${res.entry.label}: ${fmtDur(res.minutes)}\n${await goalLine(user)}\n${motto(user)}`;
+}
+
+async function summaryText(user: User) {
+  const today = await totals(user, dayStart(user));
+  const week = await totals(user, weekStart(user));
+  const active = await activeEntry(user);
+  const lines = week.byTask
+    .slice(0, 6)
+    .map((t) => `• ${t.label}: ${fmtDur(t.minutes)}${t.est ? ` (tahmin ${fmtDur(t.est)})` : ""}`);
+  return [
+    active ? `⏱️ Şu an: ${active.label} (${fmtDur((Date.now() - Date.parse(active.started_at)) / 60000)})` : "⏱️ Kronometre kapalı",
+    await goalLine(user),
+    lines.length ? `\nBu hafta en çok:\n${lines.join("\n")}` : "",
+    `\n${motto(user)}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
