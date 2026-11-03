@@ -22,6 +22,21 @@ async function handle(req: Request) {
 
   const op = url.searchParams.get("islem") ?? "";
   const active = await activeEntry(user);
+
+  // Arkaya Dokunma bazen kısayolu art arda iki kez çalıştırır; aç/kapa birbirini
+  // iptal etmesin diye son değişiklikten sonraki 8 saniyedeki tekrarları yok say.
+  if (!op) {
+    const last = must(
+      await db().from("time_entries").select("started_at,ended_at").eq("user_id", user.id).order("started_at", { ascending: false }).limit(1),
+    ) as { started_at: string; ended_at: string | null }[];
+    if (last[0]) {
+      const changed = Math.max(Date.parse(last[0].started_at), last[0].ended_at ? Date.parse(last[0].ended_at) : 0);
+      if (Date.now() - changed < 8000) {
+        return text(active ? `⏱️ Çalışıyor: ${active.label}` : "⏹️ Kronometre durdu.");
+      }
+    }
+  }
+
   const stop = op === "kapat" || (op !== "ac" && active);
 
   if (stop) {
