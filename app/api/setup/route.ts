@@ -1,4 +1,4 @@
-import { botToken, config, ensureWebhook, saveBotToken } from "@/lib/config";
+import { botToken, config, ensureWebhook, saveBotToken, saveGoogle } from "@/lib/config";
 import { env } from "@/lib/env";
 
 export const runtime = "nodejs";
@@ -16,14 +16,18 @@ export async function GET() {
   } catch (e) {
     status.veritabani = `hata: ${(e as Error).message}`;
   }
-  status.google = env.hasGoogle ? "yapılandırıldı" : "yok (isteğe bağlı)";
+  status.google = env.hasGoogle;
+  status.google_yonlendirme = `${env.appUrl}/api/google/callback`;
   status.yapay_zeka = env.anthropicKey ? "açık (ücretli)" : "kapalı (ücretsiz ayrıştırıcı)";
   return Response.json(status);
 }
 
-// Kurulum sayfasından bot token'ını bir kez kaydeder.
+// Kurulum sayfasından bot token'ını veya Google bilgilerini bir kez kaydeder.
 export async function POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as { token?: string };
-  const result = await saveBotToken(String(body.token ?? "").trim());
+  const body = (await req.json().catch(() => ({}))) as { token?: string; googleId?: string; googleSecret?: string };
+  const result =
+    body.googleId !== undefined
+      ? await saveGoogle(String(body.googleId).trim(), String(body.googleSecret ?? "").trim())
+      : await saveBotToken(String(body.token ?? "").trim());
   return Response.json(result, { status: result.ok ? 200 : 400 });
 }

@@ -1,3 +1,4 @@
+import { config } from "@/lib/config";
 import { db, getUserById, must } from "@/lib/db";
 import { exchangeCode, verify } from "@/lib/google";
 import { sendMessage } from "@/lib/telegram";
@@ -9,11 +10,12 @@ const page = (msg: string, status = 200) =>
   new Response(
     `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0;text-align:center;padding:16px">
-<div><h2>${msg}</h2><p>Telegram'a dönebilirsin.</p></div></body>`,
+<div><h2>${msg}</h2><p><a href="/panel">Panele dön</a> veya Telegram'a geç.</p></div></body>`,
     { status, headers: { "content-type": "text/html; charset=utf-8" } },
   );
 
 export async function GET(req: Request) {
+  await config(); // kurulum sayfasında kaydedilen Google bilgilerini yükler
   const url = new URL(req.url);
   const code = url.searchParams.get("code");
   const [userId, sig] = (url.searchParams.get("state") ?? "").split(".");

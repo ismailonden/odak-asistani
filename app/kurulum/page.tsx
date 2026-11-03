@@ -2,72 +2,92 @@
 
 import { useEffect, useState } from "react";
 
-type Status = { bot?: boolean; bot_kullanici_adi?: string | null; veritabani?: string };
+type Status = {
+  bot?: boolean;
+  bot_kullanici_adi?: string | null;
+  google?: boolean;
+  google_yonlendirme?: string;
+};
+
+const box: React.CSSProperties = { maxWidth: 560, margin: "0 auto", padding: "32px 16px", fontFamily: "system-ui", lineHeight: 1.5 };
+const input: React.CSSProperties = { font: "inherit", padding: 12, borderRadius: 8, border: "1px solid #bbb", width: "100%", boxSizing: "border-box" };
+const button: React.CSSProperties = { font: "inherit", padding: 12, borderRadius: 8, border: 0, background: "#2c6d65", color: "#fff" };
+const section: React.CSSProperties = { borderTop: "1px solid #ddd", paddingTop: 16, marginTop: 24 };
 
 export default function Kurulum() {
   const [status, setStatus] = useState<Status | null>(null);
   const [token, setToken] = useState("");
+  const [gid, setGid] = useState("");
+  const [gsecret, setGsecret] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const load = () => fetch("/api/setup").then((r) => r.json()).then(setStatus).catch(() => setStatus({}));
   useEffect(() => {
-    fetch("/api/setup").then((r) => r.json()).then(setStatus).catch(() => setStatus({}));
+    load();
   }, []);
 
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
+  async function send(body: Record<string, string>) {
     setBusy(true);
     setMsg("");
-    const r = await fetch("/api/setup", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token }),
-    });
+    const r = await fetch("/api/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = await r.json();
     setBusy(false);
-    if (j.ok) {
+    if (!j.ok) setMsg(j.message);
+    else {
       setToken("");
-      setStatus({ ...status, bot: true, bot_kullanici_adi: j.username });
-    } else setMsg(j.message);
+      setGid("");
+      setGsecret("");
+      load();
+    }
   }
 
-  const box: React.CSSProperties = { maxWidth: 520, margin: "0 auto", padding: "32px 16px", fontFamily: "system-ui", lineHeight: 1.5 };
   if (!status) return <main style={box}>Yükleniyor…</main>;
-  if (status.bot)
-    return (
-      <main style={box}>
-        <h1>✅ Bot bağlı</h1>
-        {status.bot_kullanici_adi && (
-          <p>
-            Telegram'da <a href={`https://t.me/${status.bot_kullanici_adi}`}>@{status.bot_kullanici_adi}</a> sohbetini açıp
-            <b> /start</b> yazın.
-          </p>
-        )}
-        <p>Huawei Sağlık uygulamasında Telegram bildirimlerinin açık olduğundan emin olun.</p>
-      </main>
-    );
+
   return (
     <main style={box}>
       <h1>Odak Asistanı kurulumu</h1>
-      <p>
-        Telegram'da <b>@BotFather</b>'a <code>/newbot</code> yazıp bot oluşturun. Size verdiği token'ı aşağıya
-        yapıştırın. Bu işlem yalnızca bir kez yapılır.
-      </p>
-      <form onSubmit={save} style={{ display: "grid", gap: 12 }}>
-        <label htmlFor="token">Bot token'ı</label>
-        <input
-          id="token"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          placeholder="123456789:AA…"
-          autoComplete="off"
-          style={{ font: "inherit", padding: 12, borderRadius: 8, border: "1px solid #bbb" }}
-        />
-        <button disabled={busy || !token} style={{ font: "inherit", padding: 12, borderRadius: 8, border: 0, background: "#2c6d65", color: "#fff" }}>
-          {busy ? "Kontrol ediliyor…" : "Botu bağla"}
-        </button>
-        {msg && <p style={{ color: "#b3261e" }}>{msg}</p>}
-      </form>
+      {msg && <p style={{ color: "#b3261e" }}>{msg}</p>}
+
+      <section>
+        <h2>1. Telegram botu</h2>
+        {status.bot ? (
+          <p>
+            ✅ Bot bağlı.{" "}
+            {status.bot_kullanici_adi && (
+              <>
+                Telegram'da <a href={`https://t.me/${status.bot_kullanici_adi}`}>@{status.bot_kullanici_adi}</a> sohbetini açıp
+                <b> /start</b>, panel için <b>/panel</b> yazın.
+              </>
+            )}
+          </p>
+        ) : (
+          <form onSubmit={(e) => { e.preventDefault(); send({ token }); }} style={{ display: "grid", gap: 12 }}>
+            <p>
+              Telegram'da <b>@BotFather</b>'a <code>/newbot</code> yazıp bot oluşturun ve verdiği token'ı yapıştırın.
+            </p>
+            <input aria-label="Bot token'ı" value={token} onChange={(e) => setToken(e.target.value)} placeholder="123456789:AA…" autoComplete="off" style={input} />
+            <button disabled={busy || !token} style={button}>{busy ? "Kontrol ediliyor…" : "Botu bağla"}</button>
+          </form>
+        )}
+      </section>
+
+      <section style={section}>
+        <h2>2. Google Takvim (isteğe bağlı)</h2>
+        {status.google ? (
+          <p>✅ Google Takvim yapılandırıldı. Her kullanıcı panelden veya bota <b>/google</b> yazarak kendi takvimini bağlar.</p>
+        ) : (
+          <form onSubmit={(e) => { e.preventDefault(); send({ googleId: gid, googleSecret: gsecret }); }} style={{ display: "grid", gap: 12 }}>
+            <p>
+              Google Cloud Console'daki OAuth istemcisinin bilgilerini yapıştırın. Yetkili yönlendirme adresi şu olmalı:
+            </p>
+            <code style={{ background: "#f2f4f3", padding: 8, borderRadius: 6, overflowWrap: "anywhere" }}>{status.google_yonlendirme}</code>
+            <input aria-label="İstemci kimliği" value={gid} onChange={(e) => setGid(e.target.value)} placeholder="…apps.googleusercontent.com" autoComplete="off" style={input} />
+            <input aria-label="İstemci gizli anahtarı" value={gsecret} onChange={(e) => setGsecret(e.target.value)} placeholder="İstemci gizli anahtarı" autoComplete="off" style={input} />
+            <button disabled={busy || !gid || !gsecret} style={button}>{busy ? "Kaydediliyor…" : "Google'ı kaydet"}</button>
+          </form>
+        )}
+      </section>
     </main>
   );
 }

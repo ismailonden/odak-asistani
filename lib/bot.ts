@@ -7,6 +7,7 @@ import { buildProposal, commitBatch, dropBatch, proposalText, toParsed } from ".
 import { addReminders, cancelForTask, ensureDaily, resetDaily, scheduleCheckins } from "./reminders";
 import { getTask, inboxTasks, listText, todayTasks, updateTask } from "./tasks";
 import { answerCallback, clearButtons, kb, sendMessage, sendTyping } from "./telegram";
+import { makeToken } from "./session";
 import { fmtHM, iso, isValidHM } from "./time";
 import type { Task, User } from "./types";
 
@@ -17,6 +18,7 @@ type TgUpdate = {
 
 const HELP = `Nasıl kullanılır:
 • Aklındaki işleri tek mesajda yaz ("raporu bitir, bankayı ara, 2 saat makale"). Ben parçalayıp boşluklara yerleştiririm.
+• /panel – web kontrol paneline giriş linki
 • /bugun – bugünün planı
 • /simdi – şu an ne yapmalıyım?
 • /google – Google Takvim'i bağla
@@ -52,6 +54,13 @@ export async function handleUpdate(u: TgUpdate) {
         user.google_refresh_token || !env.hasGoogle ? undefined : [[{ text: "📅 Google Takvim'i bağla", url: connectLink(user.id) }]],
       );
       return;
+    case "/panel": {
+      const link = `${env.appUrl}/api/auth?t=${makeToken(user.id, 15, "login")}`;
+      await sendMessage(chatId, "🖥️ Kontrol paneli için dokun. Link 15 dakika geçerli ve sadece senin için.", [
+        [{ text: "Paneli aç", url: link }],
+      ]);
+      return;
+    }
     case "/yardim":
     case "/help":
       await sendMessage(chatId, HELP);
