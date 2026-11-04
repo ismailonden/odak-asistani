@@ -101,9 +101,9 @@ export default function Kurulum() {
           <form onSubmit={(e) => { e.preventDefault(); send({ geminiKey: gkey }); }} style={{ display: "grid", gap: 12 }}>
             <p>
               <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a> adresinde
-              Google hesabınızla <b>Create API key</b> deyip oluşan anahtarı yapıştırın. Ücretsiz katmanda kart gerekmez.
+              Google hesabınızla <b>Create API key</b> deyip oluşan anahtarı yapıştırın. Yeni anahtarlar <code>AQ.</code> ile, eskiler <code>AIza</code> ile başlar; ikisi de olur. Ücretsiz katmanda kart gerekmez.
             </p>
-            <input aria-label="Gemini API anahtarı" value={gkey} onChange={(e) => setGkey(e.target.value)} placeholder="AIza…" autoComplete="off" style={input} />
+            <input aria-label="Gemini API anahtarı" value={gkey} onChange={(e) => setGkey(e.target.value)} placeholder="AQ.… ya da AIza…" autoComplete="off" style={input} />
             <button disabled={busy || !gkey} style={button}>{busy ? "Deneniyor…" : "Asistanı bağla"}</button>
           </form>
         )}
