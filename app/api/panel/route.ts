@@ -70,6 +70,17 @@ async function state(user: User) {
     totals(user, weekStart(user)),
     aiEnabled(),
   ]);
+  // Son 7 günün günlük çalışma süreleri (Raporlar)
+  const since = now.minus({ days: 6 }).startOf("day");
+  const recent = must(
+    await db().from("time_entries").select("started_at,ended_at").eq("user_id", user.id).gte("started_at", iso(since)),
+  ) as { started_at: string; ended_at: string | null }[];
+  const days7 = Array.from({ length: 7 }, (_, i) => ({ date: since.plus({ days: i }).toISODate()!, minutes: 0 }));
+  for (const e of recent) {
+    const d = DateTime.fromISO(e.started_at).setZone(user.tz).toISODate();
+    const slot = days7.find((x) => x.date === d);
+    if (slot) slot.minutes += (Date.parse(e.ended_at ?? new Date().toISOString()) - Date.parse(e.started_at)) / 60_000;
+  }
   const chatLog = ai ? (await history(user)).filter((m) => !m.content.startsWith("(Sistem notu")) : [];
   return {
     timer: {
@@ -77,6 +88,7 @@ async function state(user: User) {
       today: Math.round(today.total),
       week: Math.round(week.total),
       byTask: week.byTask.map((t) => ({ ...t, minutes: Math.round(t.minutes) })),
+      days7: days7.map((d) => ({ ...d, minutes: Math.round(d.minutes) })),
       shortcutUrl: user.shortcut_key ? `${env.appUrl}/api/kisayol?k=${user.shortcut_key}` : null,
     },
     user: {
