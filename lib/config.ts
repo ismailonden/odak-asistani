@@ -13,6 +13,8 @@ type Config = {
   bot_username?: string;
   google_client_id?: string;
   google_client_secret?: string;
+  gemini_key?: string;
+  gemini_model?: string;
 };
 let cache: Config | null = null;
 

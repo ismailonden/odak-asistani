@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type Task = {
   id: string;
@@ -12,7 +12,9 @@ type Task = {
   status: "proposed" | "scheduled" | "started" | "done" | "inbox" | "skipped";
   scheduled_start: string | null;
   scheduled_end: string | null;
+  kind?: "calisma" | "gunluk";
 };
+type ChatMsg = { role: "user" | "model"; text: string; at: string };
 type Settings = {
   tz: string;
   morning_time: string;
@@ -24,6 +26,9 @@ type Settings = {
   daily_goal_minutes: number;
   weekly_goal_minutes: number;
   exam_date: string | null;
+  login_name?: string | null;
+  has_password?: boolean;
+  password?: string;
 };
 type Entry = { id: number; task_id: string | null; label: string; started_at: string };
 type Timer = {
@@ -38,6 +43,9 @@ type State = {
   user: Settings;
   google: { available: boolean; connected: boolean; connectUrl: string | null };
   bot: string | null;
+  ai: boolean;
+  chat: ChatMsg[];
+  telegram: { linked: boolean; linkUrl: string | null };
   tasks: Task[];
   inbox: Task[];
 };
@@ -72,6 +80,9 @@ export default function Panel() {
   const [pick, setPick] = useState("");
   const [label, setLabel] = useState("");
   const [copied, setCopied] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [pendingMsg, setPendingMsg] = useState("");
+  const chatEnd = useRef<HTMLDivElement>(null);
 
   const accept = useCallback((j: State) => {
     setData(j);
@@ -122,6 +133,23 @@ export default function Panel() {
     const j = await post({ action: "plan", text: overrideText ?? text, day });
     if (j?.proposal) setProposal(j.proposal);
   }
+  async function send(e?: React.FormEvent) {
+    e?.preventDefault();
+    const text = msg.trim();
+    if (!text || busy) return;
+    setMsg("");
+    setPendingMsg(text);
+    const j = await post({ action: "chat", text });
+    setPendingMsg("");
+    if (j) {
+      accept(j);
+      setProposal(j.proposal ?? null);
+    } else setMsg(text);
+  }
+  useEffect(() => {
+    chatEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [data?.chat.length, pendingMsg, proposal]);
+
   async function commit() {
     if (!proposal) return;
     const j = await post({ action: "commit", batchId: proposal.batchId });
@@ -159,10 +187,11 @@ export default function Panel() {
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
     if (!settings) return;
-    const { tz: _tz, ...rest } = settings;
+    const { tz: _tz, has_password: _hp, ...rest } = settings;
     const j = await post({ action: "settings", settings: rest });
     if (j) {
       accept(j);
+      setSettings({ ...j.user, password: "" });
       flash("Ayarlar kaydedildi.");
     }
   }
@@ -197,11 +226,10 @@ export default function Panel() {
       <main className="wrap">
         <Style />
         <Hero name="Zeynep" examDays={null} />
-        <section className="card">
-          <h2>Panele giriş</h2>
-          <p>Telegram'da bota <b>/panel</b> yazın; bu telefon için bir giriş linki gelecek. Şifre gerekmez.</p>
-          <p className="muted">Bota daha önce hiç yazmadıysanız önce <b>/start</b> yazın.</p>
-        </section>
+        <Login onDone={() => {
+          setNeedLogin(false);
+          load();
+        }} />
       </main>
     );
   }
@@ -226,7 +254,7 @@ export default function Panel() {
   const todayKey = dayKey.format(new Date());
   const tomorrowKey = dayKey.format(new Date(Date.now() + 86_400_000));
   const dayTitle = (k: string, sample: string) => (k === todayKey ? "Bugün" : k === tomorrowKey ? "Yarın" : fmtDay.format(new Date(sample)));
-  const timerTasks = data.tasks.filter((t) => t.status === "scheduled" || t.status === "started");
+  const timerTasks = data.tasks.filter((t) => (t.status === "scheduled" || t.status === "started") && t.kind !== "gunluk");
 
   return (
     <main className="wrap">
@@ -330,8 +358,40 @@ export default function Panel() {
           </section>
 
           <section className="card">
-            <h2>Bugün ne çalışacaksın?</h2>
-            {!proposal ? (
+            <h2>{data.ai ? "Planlama asistanı" : "Bugün ne çalışacaksın?"}</h2>
+            {data.ai && (
+              <div className="chat">
+                <div className="log" aria-live="polite">
+                  {data.chat.length === 0 && !pendingMsg && (
+                    <p className="muted">Sohbet eder gibi yaz: kaçta başlayacağını, kaç saat çalışacağını, konuları ve günlük işlerini. Eksikleri sorup planı birlikte çıkaralım.</p>
+                  )}
+                  {data.chat.map((m, i) => (
+                    <div key={i} className={`bubble ${m.role}`}>{m.text}</div>
+                  ))}
+                  {pendingMsg && <div className="bubble user">{pendingMsg}</div>}
+                  {busy && pendingMsg && <div className="bubble model muted">Yazıyor…</div>}
+                  <div ref={chatEnd} />
+                </div>
+              </div>
+            )}
+            {!proposal && data.ai ? (
+              <form onSubmit={send} className="row send">
+                <textarea
+                  aria-label="Asistana mesaj"
+                  rows={2}
+                  value={msg}
+                  onChange={(e) => setMsg(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                  placeholder="ör. 9'da başlarım, 6 saat çalışacağım, öğlen market var"
+                />
+                <button className="btn" disabled={busy || !msg.trim()}>Gönder</button>
+              </form>
+            ) : !proposal ? (
               <form onSubmit={plan} className="stack">
                 <label htmlFor="isler" className="muted">
                   Konuları alt alta yaz. Süre ("2 saat", "45 dk") ve öncelik ("!") ekleyebilirsin.
@@ -359,6 +419,7 @@ export default function Panel() {
                     <li key={t.id} className="item proposed">
                       <span className="tm">{fmtTime.format(new Date(t.scheduled_start!))}</span>
                       <span className="ttl">
+                        {t.kind === "gunluk" && <span className="chore" aria-label="Günlük iş">🏠 </span>}
                         {t.priority === 1 && <b className="pri">!</b>}
                         {t.title}
                         <small>{fmtTime.format(new Date(t.scheduled_start!))}–{fmtTime.format(new Date(t.scheduled_end!))}</small>
@@ -392,9 +453,10 @@ export default function Panel() {
                 <h3>{dayTitle(k, tasks[0].scheduled_start!)}</h3>
                 <ul className="list">
                   {tasks.map((t) => (
-                    <li key={t.id} className={`item ${t.status}`}>
+                    <li key={t.id} className={`item ${t.status}${t.kind === "gunluk" ? " chore-item" : ""}`}>
                       <span className="tm">{fmtTime.format(new Date(t.scheduled_start!))}</span>
                       <span className="ttl">
+                        {t.kind === "gunluk" && <span className="chore" aria-label="Günlük iş">🏠 </span>}
                         {t.priority === 1 && <b className="pri">!</b>}
                         {t.title}
                         {t.first_step && t.status !== "done" && <small>İlk adım: {t.first_step}</small>}
@@ -402,7 +464,7 @@ export default function Panel() {
                       <span className={`st s-${t.status}`}>{STATUS[t.status]}</span>
                       {t.status !== "done" && (
                         <span className="acts">
-                          {running?.task_id !== t.id && <button onClick={() => timerStart(t.id)} disabled={busy}>▶ Başlat</button>}
+                          {running?.task_id !== t.id && t.kind !== "gunluk" && <button onClick={() => timerStart(t.id)} disabled={busy}>▶ Başlat</button>}
                           <button onClick={() => taskAction("done", t.id)} disabled={busy}>Bitti</button>
                           <button onClick={() => taskAction("later", t.id)} disabled={busy}>Sonra</button>
                           <button onClick={() => taskAction("cancel", t.id)} disabled={busy} className="danger">Sil</button>
@@ -453,12 +515,75 @@ export default function Panel() {
               <label>Sabah planı<input type="time" value={settings.morning_time} onChange={(e) => setSettings({ ...settings, morning_time: e.target.value })} /></label>
               <label>Akşam özeti<input type="time" value={settings.evening_time} onChange={(e) => setSettings({ ...settings, evening_time: e.target.value })} /></label>
               <label>Saate mesaj aralığı (dk)<input type="number" min={10} max={90} value={settings.checkin_minutes} onChange={(e) => setSettings({ ...settings, checkin_minutes: Number(e.target.value) })} /></label>
+              <fieldset className="web">
+                <legend>Web girişi {u.has_password ? "✓" : ""}</legend>
+                <label>Kullanıcı adı<input autoComplete="username" value={settings.login_name ?? ""} onChange={(e) => setSettings({ ...settings, login_name: e.target.value })} placeholder="ör. zeynep" /></label>
+                <label>{u.has_password ? "Yeni şifre" : "Şifre belirle"}<input type="password" autoComplete="new-password" value={settings.password ?? ""} onChange={(e) => setSettings({ ...settings, password: e.target.value })} placeholder="en az 6 karakter" /></label>
+                <p className="muted small">Bununla panele Telegram'a gerek kalmadan, herhangi bir cihazdan https://odak-asistani.vercel.app/panel adresinden girersin.</p>
+              </fieldset>
               <button className="btn" disabled={busy}>Kaydet</button>
             </form>
+            <div className="row foot">
+              {data.telegram.linked ? (
+                <span className="chip ok">Telegram bağlı</span>
+              ) : data.telegram.linkUrl ? (
+                <a className="btn ghost" href={data.telegram.linkUrl} target="_blank" rel="noreferrer">Telegram'ı bağla</a>
+              ) : (
+                <span className="muted small">Telegram botu henüz kurulmadı.</span>
+              )}
+              <button className="btn ghost" type="button" onClick={async () => {
+                await fetch("/api/login", { method: "DELETE" });
+                location.reload();
+              }}>Çıkış yap</button>
+            </div>
           </section>
         </div>
       </div>
     </main>
+  );
+}
+
+function Login({ onDone }: { onDone: () => void }) {
+  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [signupOpen, setSignupOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    fetch("/api/login").then((r) => r.json()).then((j) => setSignupOpen(Boolean(j.signupOpen))).catch(() => {});
+  }, []);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr("");
+    const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode, name, password }) });
+    const j = await r.json().catch(() => ({}));
+    setBusy(false);
+    if (r.ok) onDone();
+    else setErr(j.error ?? "Giriş yapılamadı.");
+  }
+  return (
+    <section className="card login">
+      <h2>{mode === "login" ? "Panele giriş" : "Hesap oluştur"}</h2>
+      <form onSubmit={submit} className="stack">
+        <label className="lbl">Kullanıcı adı<input autoComplete="username" value={name} onChange={(e) => setName(e.target.value)} placeholder="ör. zeynep" /></label>
+        <label className="lbl">Şifre<input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        {err && <p className="error" role="alert">{err}</p>}
+        <button className="btn" disabled={busy || !name || !password}>{busy ? "Bekle…" : mode === "login" ? "Giriş yap" : "Hesabı oluştur"}</button>
+      </form>
+      {signupOpen && (
+        <p className="muted small">
+          {mode === "login" ? "Henüz hesap yok mu? " : "Hesabın var mı? "}
+          <button type="button" className="link" onClick={() => setMode(mode === "login" ? "signup" : "login")}>
+            {mode === "login" ? "Hesap oluştur" : "Giriş yap"}
+          </button>
+        </p>
+      )}
+      <p className="muted small">
+        Şifren yoksa: Telegram'da bota <b>/panel</b> yaz, gelen linkle gir ve Ayarlar → Web girişi bölümünden kullanıcı adı ve şifre belirle.
+      </p>
+    </section>
   );
 }
 
@@ -565,6 +690,21 @@ details{margin-top:14px;font-size:.92rem}
 summary{cursor:pointer;font-weight:700;min-height:32px}
 details ol{padding-left:20px;margin:8px 0}
 .url{flex:1;min-width:0;overflow-wrap:anywhere;background:var(--sunken);border:1px solid var(--line);border-radius:10px;padding:8px;font-size:.78rem}
+.chat .log{display:grid;gap:8px;max-height:min(52vh,420px);overflow-y:auto;padding:4px 2px 10px;margin-bottom:8px}
+.bubble{max-width:88%;padding:9px 12px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.95rem;line-height:1.45}
+.bubble.model{background:var(--sunken);border-bottom-left-radius:6px;justify-self:start}
+.bubble.user{background:var(--rose-soft);color:var(--ink);border-bottom-right-radius:6px;justify-self:end}
+.send{flex-wrap:nowrap;align-items:flex-end}
+.send textarea{flex:1}
+.chore-item{background:var(--sage-soft)}
+.web{grid-column:1/-1;border:1px solid var(--line);border-radius:14px;padding:10px 12px 12px;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin:0}
+.web legend{font-weight:700;padding:0 6px;color:var(--ink)}
+.web .small{grid-column:1/-1}
+.foot{margin-top:14px}
+.lbl{display:grid;gap:4px;font-size:.85rem;color:var(--muted)}
+.login{max-width:440px;width:100%;justify-self:center}
+.link{font:inherit;border:0;background:none;color:var(--rose);font-weight:700;padding:0;cursor:pointer;text-decoration:underline}
+a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .toast{background:var(--sage-soft);color:var(--sage);border-radius:12px;padding:10px 14px;font-weight:700}
 .error{border:1px solid var(--danger);color:var(--danger);border-radius:12px;padding:10px 14px}
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--rose);outline-offset:2px}

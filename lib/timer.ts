@@ -28,7 +28,7 @@ export async function activeEntry(user: User): Promise<TimeEntry | null> {
 export async function currentTask(user: User): Promise<Task | null> {
   const nowISO = new Date().toISOString();
   const started = must(
-    await db().from("tasks").select("*").eq("user_id", user.id).eq("status", "started").order("started_at", { ascending: false }).limit(1),
+    await db().from("tasks").select("*").eq("user_id", user.id).eq("kind", "calisma").eq("status", "started").order("started_at", { ascending: false }).limit(1),
   ) as Task[];
   if (started[0]) return started[0];
   const due = must(
@@ -36,6 +36,7 @@ export async function currentTask(user: User): Promise<Task | null> {
       .from("tasks")
       .select("*")
       .eq("user_id", user.id)
+      .eq("kind", "calisma")
       .eq("status", "scheduled")
       .lte("scheduled_start", new Date(Date.now() + 10 * 60_000).toISOString())
       .gt("scheduled_end", nowISO)

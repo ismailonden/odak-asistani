@@ -1,6 +1,6 @@
 export type User = {
   id: string;
-  telegram_chat_id: number;
+  telegram_chat_id: number | null;
   tz: string;
   google_refresh_token: string | null;
   calendar_id: string;
@@ -14,6 +14,10 @@ export type User = {
   daily_goal_minutes: number;
   weekly_goal_minutes: number;
   exam_date: string | null;
+  login_name: string | null;
+  password_hash: string | null;
+  link_code: string | null;
+  link_expires: string | null;
 };
 
 export type TaskStatus = "proposed" | "scheduled" | "started" | "done" | "inbox" | "skipped";
@@ -33,7 +37,10 @@ export type Task = {
   started_at: string | null;
   done_at: string | null;
   created_at: string;
+  kind: TaskKind;
 };
+
+export type TaskKind = "calisma" | "gunluk";
 
 export type ReminderKind = "prep" | "start" | "nudge" | "checkin" | "end" | "morning" | "evening" | "timer";
 
@@ -53,6 +60,8 @@ export type ParsedTask = {
   est_minutes: number;
   priority: number;
   first_step: string;
+  start?: string | null; // "HH:MM": kullanıcının istediği başlama saati
+  kind?: TaskKind;
 };
 
 export type TimeEntry = {

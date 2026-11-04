@@ -22,18 +22,20 @@ function merge(list: Interval[]): Interval[] {
   return out;
 }
 
+type Day = "auto" | "today" | "tomorrow";
+
 /** Çalışma penceresi: bugün kalan mesai, yoksa yarının mesaisi */
-function window(user: User, day: "auto" | "tomorrow") {
+function window(user: User, day: Day) {
   const now = DateTime.now().setZone(user.tz);
   const earliest = DateTime.fromMillis(ceil5(now.plus({ minutes: 5 }).toMillis())).setZone(user.tz);
   const todayEnd = localAt(user.tz, now, user.work_end);
-  const tomorrow = day === "tomorrow" || earliest.plus({ minutes: 15 }) >= todayEnd;
+  const tomorrow = day === "tomorrow" || (day === "auto" && earliest.plus({ minutes: 15 }) >= todayEnd);
   if (tomorrow) {
     const d = now.plus({ days: 1 });
-    return { start: localAt(user.tz, d, user.work_start), end: localAt(user.tz, d, user.work_end), label: "Yarın" };
+    return { date: d, start: localAt(user.tz, d, user.work_start), end: localAt(user.tz, d, user.work_end), label: "Yarın" };
   }
   const ws = localAt(user.tz, now, user.work_start);
-  return { start: earliest > ws ? earliest : ws, end: todayEnd, label: "Bugün" };
+  return { date: now, start: earliest > ws ? earliest : ws, end: todayEnd, label: "Bugün" };
 }
 
 async function busy(user: User, from: DateTime, to: DateTime): Promise<Interval[]> {
@@ -62,17 +64,32 @@ async function busy(user: User, from: DateTime, to: DateTime): Promise<Interval[
 
 export type Proposal = { batchId: string; placed: Task[]; unplaced: ParsedTask[]; label: string };
 
-/** Görevleri boş aralıklara yerleştirir ve 'proposed' olarak kaydeder (takvime henüz yazmaz). */
-export async function buildProposal(user: User, items: ParsedTask[], day: "auto" | "tomorrow" = "auto"): Promise<Proposal> {
+/**
+ * Görevleri yerleştirir ve 'proposed' olarak kaydeder (takvime henüz yazmaz).
+ * Başlama saati verilen işler tam o saate, verilmeyenler boş aralıklara konur.
+ */
+export async function buildProposal(user: User, items: ParsedTask[], day: Day = "auto"): Promise<Proposal> {
   const w = window(user, day);
-  let taken = await busy(user, w.start, w.end);
-  const winEnd = w.end.toMillis();
-
-  // Öncelik sırası; öncelikliler en erken boşluğu alır, küçük işler aradaki boşlukları doldurur
-  const order = items.map((t, i) => ({ t, i })).sort((a, b) => a.t.priority - b.t.priority || a.i - b.i);
+  const now = Date.now();
   const placed: { t: ParsedTask; s: number; e: number }[] = [];
   const unplaced: ParsedTask[] = [];
 
+  // 1) Saati belli işler: kullanıcının istediği saatte, söylediği süre kadar
+  const fixed = items.filter((t) => t.start && localAt(user.tz, w.date, t.start).toMillis() > now - 60_000);
+  const flexible = items.filter((t) => !fixed.includes(t));
+  for (const t of fixed) {
+    const s = localAt(user.tz, w.date, t.start!).toMillis();
+    placed.push({ t, s, e: s + Math.max(5, t.est_minutes) * 60_000 });
+  }
+
+  // 2) Saati belirsiz işler: öncelik sırasıyla en erken boşluğa (%25 pay ile)
+  const lastFixedEnd = Math.max(0, ...placed.map((p) => p.e));
+  const winEnd = Math.max(w.end.toMillis(), lastFixedEnd);
+  let taken = merge([
+    ...(await busy(user, w.start, DateTime.fromMillis(winEnd).setZone(user.tz))),
+    ...placed.map((p) => ({ s: p.s, e: p.e + GAP_MIN * 60_000 })),
+  ]);
+  const order = flexible.map((t, i) => ({ t, i })).sort((a, b) => a.t.priority - b.t.priority || a.i - b.i);
   for (const { t } of order) {
     const dur = Math.max(10, Math.ceil((t.est_minutes * BUFFER) / 5) * 5) * 60_000;
     let s = w.start.toMillis();
@@ -104,6 +121,7 @@ export async function buildProposal(user: User, items: ParsedTask[], day: "auto"
             est_minutes: t.est_minutes,
             priority: t.priority,
             first_step: t.first_step,
+            kind: t.kind ?? "calisma",
             status: "proposed",
             scheduled_start: new Date(s).toISOString(),
             scheduled_end: new Date(e).toISOString(),
@@ -118,7 +136,7 @@ export async function buildProposal(user: User, items: ParsedTask[], day: "auto"
 
 export function proposalText(user: User, p: Proposal, note = ""): string {
   const lines = p.placed.map(
-    (t) => `${fmtHM(t.scheduled_start!, user.tz)}–${fmtHM(t.scheduled_end!, user.tz)}  ${t.priority === 1 ? "❗" : "•"} ${t.title}`,
+    (t) => `${fmtHM(t.scheduled_start!, user.tz)}–${fmtHM(t.scheduled_end!, user.tz)}  ${t.kind === "gunluk" ? "🏠" : t.priority === 1 ? "❗" : "📚"} ${t.title}`,
   );
   let text = `🗓️ ${p.label} için önerim:\n\n${lines.join("\n")}`;
   if (p.unplaced.length) text += `\n\nSığmayanlar: ${p.unplaced.map((t) => t.title).join(", ")}`;
@@ -136,7 +154,7 @@ export async function commitBatch(user: User, batchId: string): Promise<Task[]> 
     if (user.google_refresh_token) {
       try {
         eventId = await insertEvent(user, {
-          title: `🎯 ${t.title}`,
+          title: `${t.kind === "gunluk" ? "🏠" : "🎯"} ${t.title}`,
           description: t.first_step ? `İlk adım: ${t.first_step}` : "",
           startISO: t.scheduled_start!,
           endISO: t.scheduled_end!,
@@ -159,5 +177,10 @@ export async function dropBatch(user: User, batchId: string): Promise<ParsedTask
 }
 
 export function toParsed(t: Task): ParsedTask {
-  return { title: t.title, est_minutes: t.est_minutes, priority: t.priority, first_step: t.first_step ?? "" };
+  return { title: t.title, est_minutes: t.est_minutes, priority: t.priority, first_step: t.first_step ?? "", kind: t.kind };
+}
+
+/** Onaylanmamış tüm önerileri siler (asistan yeni plan önerdiğinde eskisi kalmasın). */
+export async function dropAllProposed(user: User) {
+  must(await db().from("tasks").delete().eq("user_id", user.id).eq("status", "proposed"));
 }

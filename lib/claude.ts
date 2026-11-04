@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { env } from "./env";
+import { geminiJson, geminiKey } from "./gemini";
 import { parseTasksLocal, splitTaskLocal } from "./parse";
 import type { ParsedTask } from "./types";
 
@@ -18,7 +19,8 @@ Kullanıcı aklındaki işleri dağınık bir mesajla yazar. Görevin:
 - note: kullanıcıya tek cümlelik, sıcak ama abartısız bir yorum.
 Türkçede şapkalı a (â) kullanma.
 SADECE şu JSON'u döndür, başka hiçbir şey yazma:
-{"tasks":[{"title":"...","est_minutes":25,"priority":2,"first_step":"..."}],"note":"..."}`;
+{"tasks":[{"title":"...","est_minutes":25,"priority":2,"first_step":"...","kind":"calisma"}],"note":"..."}
+kind: ders çalışması için "calisma", diğer günlük işler için "gunluk".`;
 
 const SPLIT_SYSTEM = `Sen ADHD'li yetişkinlere yardım eden bir koçsun. Verilen işi başlamayı
 kolaylaştıran 3-5 mikro adıma böl. İlk adım 2 dakikadan kısa ve çok somut olsun.
@@ -32,7 +34,13 @@ function extractJson<T>(text: string): T {
   return JSON.parse(text.slice(start, end + 1)) as T;
 }
 
+/** Yapay zeka var mı? Önce ücretsiz Gemini, yoksa (ücretli) Claude. */
+async function hasAI(): Promise<boolean> {
+  return Boolean((await geminiKey()) || env.anthropicKey);
+}
+
 async function ask(system: string, user: string, maxTokens: number): Promise<string> {
+  if (await geminiKey()) return geminiJson(system, [{ role: "user", text: user }], { temperature: 0.4 });
   const msg = await ai().messages.create({
     model: env.anthropicModel,
     max_tokens: maxTokens,
@@ -43,7 +51,7 @@ async function ask(system: string, user: string, maxTokens: number): Promise<str
 }
 
 export async function parseTasks(text: string, nowLocal: string): Promise<{ tasks: ParsedTask[]; note: string }> {
-  if (!env.anthropicKey) return parseTasksLocal(text);
+  if (!(await hasAI())) return parseTasksLocal(text);
   try {
     return await parseTasksAI(text, nowLocal);
   } catch (e) {
@@ -63,12 +71,13 @@ async function parseTasksAI(text: string, nowLocal: string): Promise<{ tasks: Pa
       est_minutes: Math.min(Math.max(Number(t.est_minutes) || 25, 5), 120),
       priority: [1, 2, 3].includes(Number(t.priority)) ? Number(t.priority) : 2,
       first_step: String(t.first_step ?? "").slice(0, 120),
+      kind: (t as { kind?: string }).kind === "gunluk" ? ("gunluk" as const) : ("calisma" as const),
     }));
   return { tasks, note: data.note ?? "" };
 }
 
 export async function splitTask(title: string, firstStep: string | null): Promise<string[]> {
-  if (!env.anthropicKey) return splitTaskLocal(title);
+  if (!(await hasAI())) return splitTaskLocal(title);
   try {
     const steps = await splitTaskAI(title, firstStep);
     return steps.length ? steps : splitTaskLocal(title);

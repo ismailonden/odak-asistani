@@ -13,7 +13,7 @@ const L = "(?<![\\p{L}\\d])";
 const R = "(?![\\p{L}\\d])";
 const word = (alts: string, endBoundary = false) => new RegExp(`${L}(?:${alts})${endBoundary ? R : ""}`, "iu");
 
-type Category = { re: RegExp; minutes: number; first: string; steps: string[] };
+type Category = { re: RegExp; minutes: number; first: string; steps: string[]; gunluk?: boolean };
 
 // Sıra önemli: ilk eşleşen kategori kullanılır
 const CATEGORIES: Category[] = [
@@ -38,12 +38,14 @@ const CATEGORIES: Category[] = [
   },
   {
     re: word("ara|arama|telefon|randevu"),
+    gunluk: true,
     minutes: 10,
     first: "Telefonu al, numarayı bul",
     steps: ["Numarayı bul", "Söyleyeceğin 2 cümleyi not et", "Ara", "Sonucu tek satır not et"],
   },
   {
     re: word("mail|e-posta|eposta|mesaj|yanıtla|cevapla"),
+    gunluk: true,
     minutes: 15,
     first: "E-postayı aç, konu satırını yaz",
     steps: ["E-postayı aç", "Konu satırını yaz", "3 madde halinde ana fikri yaz", "Gönder"],
@@ -68,18 +70,21 @@ const CATEGORIES: Category[] = [
   },
   {
     re: word("market|alışveriş|satın|al" + R),
+    gunluk: true,
     minutes: 30,
     first: "Alınacakları telefona yaz",
     steps: ["Listeyi telefona yaz", "Çantayı ve anahtarı al", "Çık"],
   },
   {
     re: word("temizle|topla|düzenle|yıka|çamaşır|bulaşık"),
+    gunluk: true,
     minutes: 20,
     first: "Bir torba al, 5 eşya topla",
     steps: ["5 dk zamanlayıcı kur", "Sadece bir yüzeyi topla", "Çöpleri at", "Bir sonraki alanı seç"],
   },
   {
     re: word("spor|yürüyüş|koşu|egzersiz"),
+    gunluk: true,
     minutes: 30,
     first: "Spor kıyafetini giy",
     steps: ["Kıyafeti giy", "Ayakkabıyı giy", "Kapıdan çık"],
@@ -167,6 +172,7 @@ export function parseTasksLocal(text: string): { tasks: ParsedTask[]; note: stri
         est_minutes: each,
         priority,
         first_step: i === 0 ? cat.first : "Kaldığın yeri aç, son satırı oku",
+        kind: cat.gunluk ? "gunluk" : "calisma",
       });
     }
     if (tasks.length >= 15) break;

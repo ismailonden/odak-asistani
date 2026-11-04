@@ -4,6 +4,8 @@ import { getTask, inboxTasks, listText, todayTasks } from "./tasks";
 import { kb, sendMessage } from "./telegram";
 import { fmtHM } from "./time";
 import { activeEntry, fmtDur } from "./timer";
+import { remember } from "./assistant";
+import { aiEnabled } from "./gemini";
 import type { Reminder } from "./types";
 
 /**
@@ -14,14 +16,19 @@ import type { Reminder } from "./types";
 export async function deliver(r: Reminder): Promise<"sent" | "cancelled"> {
   const user = await getUserById(r.user_id);
   const chat = user.telegram_chat_id;
+  if (!chat) return "cancelled"; // Telegram'ı bağlanmamış, sadece web hesabı
 
   if (r.kind === "morning") {
     const today = await todayTasks(user);
     const inbox = await inboxTasks(user);
-    let text = `☀️ Günaydın ${user.display_name || "Zeynep"}! Bugünkü hedef ${Math.round(user.daily_goal_minutes / 60 * 10) / 10} saat. Çalışacağın konuları tek mesajda yaz, takvime yerleştireyim.\nHadi, TUS'u başaracaksın! 💪`;
+    const ai = await aiEnabled();
+    let text = ai
+      ? `☀️ Günaydın ${user.display_name || "Zeynep"}! Bugünü birlikte planlayalım:\n1. Kaçta başlamayı düşünüyorsun?\n2. Bugün kaç saat ders çalışacaksın? (hedef ${Math.round((user.daily_goal_minutes / 60) * 10) / 10} saat)\n3. Hangi konular ve günlük işler var?\nHadi, TUS'u başaracaksın! 💪`
+      : `☀️ Günaydın ${user.display_name || "Zeynep"}! Bugünkü hedef ${Math.round((user.daily_goal_minutes / 60) * 10) / 10} saat. Çalışacağın konuları tek mesajda yaz, takvime yerleştireyim.\nHadi, TUS'u başaracaksın! 💪`;
     if (today.length) text += `\n\nZaten planlı:\n${listText(user, today)}`;
     if (inbox.length) text += `\n\nBekleyenler: ${inbox.map((t) => t.title).join(", ")}`;
     await sendMessage(chat, text);
+    if (ai) await remember(user, "model", text).catch(console.error);
     await ensureDaily(user, ["morning"]); // yarının sabahı
     return "sent";
   }

@@ -3,7 +3,9 @@ import { parseTasks, splitTask } from "./claude";
 import { db, getOrCreateUser, getUserByChat, must } from "./db";
 import { env } from "./env";
 import { connectLink, deleteEvent, patchEvent } from "./google";
-import { buildProposal, commitBatch, dropBatch, proposalText, toParsed } from "./planner";
+import { buildProposal, commitBatch, dropAllProposed, dropBatch, proposalText, toParsed } from "./planner";
+import { chat, forget, note } from "./assistant";
+import { aiEnabled } from "./gemini";
 import { addReminders, cancelForTask, ensureDaily, resetDaily } from "./reminders";
 import { getTask, inboxTasks, listText, todayTasks, updateTask } from "./tasks";
 import { answerCallback, clearButtons, kb, sendMessage, sendTyping } from "./telegram";
@@ -18,7 +20,8 @@ type TgUpdate = {
 };
 
 const HELP = `Nasıl kullanılır:
-• Aklındaki işleri tek mesajda yaz ("raporu bitir, bankayı ara, 2 saat makale"). Ben parçalayıp boşluklara yerleştiririm.
+• Bana normal sohbet eder gibi yaz: bugün ne çalışacağını, günlük işlerini, kaçta başlayacağını. Eksik bilgileri sorup planı birlikte çıkarırız. Motivasyon ya da çalışma tekniği için de yazabilirsin.
+• /yeni – sohbeti sıfırla, baştan planla
 • /panel – web kontrol paneline giriş linki
 • /baslat [iş] – kronometreyi başlat (iş yazmazsan sıradaki iş)
 • /bitir – kronometreyi durdur
@@ -45,6 +48,32 @@ export async function handleUpdate(u: TgUpdate) {
     return;
   }
   const text = msg.text.trim();
+
+  // Panelden gelen bağlantı: t.me/BOT?start=KOD → web hesabını bu Telegram sohbetine bağla
+  const link = text.match(/^\/start\s+([\w-]{8,64})$/);
+  if (link) {
+    const target = must(
+      await db().from("users").select("*").eq("link_code", link[1]).gt("link_expires", new Date().toISOString()).maybeSingle(),
+    ) as User | null;
+    if (!target) {
+      await sendMessage(chatId, "Bu bağlantının süresi dolmuş. Paneldeki \"Telegram'ı bağla\" düğmesine yeniden bas.");
+      return;
+    }
+    const existing = await getUserByChat(chatId);
+    if (existing && existing.id !== target.id) {
+      await sendMessage(
+        chatId,
+        `Bu Telegram hesabı zaten başka bir panel hesabına bağlı${existing.login_name ? ` (kullanıcı adı: ${existing.login_name})` : ""}. O hesapla girmek için /panel yaz.`,
+      );
+      return;
+    }
+    must(await db().from("users").update({ telegram_chat_id: chatId, link_code: null, link_expires: null }).eq("id", target.id));
+    const linked = { ...target, telegram_chat_id: chatId };
+    await ensureDaily(linked);
+    await sendMessage(chatId, `🔗 Panel hesabın bu sohbete bağlandı. Hatırlatmalar artık buraya gelecek.\n\n${HELP}`);
+    return;
+  }
+
   const { user, created } = await getOrCreateUser(chatId);
   const [cmd, ...rest] = text.split(/\s+/);
   const arg = rest.join(" ");
@@ -79,6 +108,11 @@ export async function handleUpdate(u: TgUpdate) {
     }
     case "/sure":
       await sendMessage(chatId, await summaryText(user));
+      return;
+    case "/yeni":
+      await forget(user);
+      await dropAllProposed(user);
+      await sendMessage(chatId, "🧹 Sohbeti sıfırladım. Bugün kaçta başlıyorsun, neler var?");
       return;
     case "/yardim":
     case "/help":
@@ -128,10 +162,39 @@ export async function handleUpdate(u: TgUpdate) {
     return;
   }
 
-  // Serbest metin → görevlere ayır → plan öner
   await sendTyping(chatId);
+
+  // Yapay zeka asistanı: sohbetle eksikleri sorar, hazır olunca plan önerir
+  if (await aiEnabled()) {
+    try {
+      const res = await chat(user, text);
+      if (!res.plan) {
+        await sendMessage(chatId, res.reply);
+        return;
+      }
+      await dropAllProposed(user); // eski, onaylanmamış öneriler kalmasın
+      const p = await buildProposal(user, res.plan.items, res.plan.day);
+      if (!p.placed.length) {
+        await sendMessage(chatId, `${res.reply}\n\n${p.label} için boş yer bulamadım. Saatleri değiştirelim mi?`);
+        return;
+      }
+      await sendMessage(chatId, proposalText(user, p, res.reply), kb.proposal(p.batchId));
+      return;
+    } catch (e) {
+      console.error("Asistan hatası", e);
+      const busy = (e as { status?: number }).status === 429;
+      await sendMessage(
+        chatId,
+        busy
+          ? "Yapay zeka kotası şu an dolu, birkaç dakika sonra tekrar yaz. Bu arada mesajını basit planlayıcıyla yerleştiriyorum."
+          : "Asistana şu an ulaşamadım. Mesajını basit planlayıcıyla yerleştiriyorum.",
+      );
+    }
+  }
+
+  // Yapay zekasız yol: görevlere ayır → plan öner
   const nowLocal = DateTime.now().setZone(user.tz).toFormat("cccc dd LLLL yyyy HH:mm", { locale: "tr" });
-  const { tasks, note } = await parseTasks(text, nowLocal);
+  const { tasks, note: tip } = await parseTasks(text, nowLocal);
   if (!tasks.length) {
     await sendMessage(chatId, "Bu mesajda yapılacak bir iş bulamadım. İşleri virgülle ayırarak yazabilirsin.");
     return;
@@ -143,7 +206,7 @@ export async function handleUpdate(u: TgUpdate) {
     if (again.placed.length) await sendMessage(chatId, proposalText(user, again), kb.proposal(again.batchId));
     return;
   }
-  const extra = user.google_refresh_token ? note : `${note}\n(Google Takvim bağlı değil; /google ile bağlarsan toplantılarını da hesaba katarım.)`;
+  const extra = user.google_refresh_token ? tip : `${tip}\n(Google Takvim bağlı değil; /google ile bağlarsan toplantılarını da hesaba katarım.)`;
   await sendMessage(chatId, proposalText(user, p, extra.trim()), kb.proposal(p.batchId));
 }
 
@@ -179,12 +242,14 @@ async function handleCallback(q: NonNullable<TgUpdate["callback_query"]>) {
   // ---- Plan önerisi butonları ----
   if (action === "commit") {
     const tasks = await commitBatch(user, id);
+    if (tasks.length) await note(user, "Kullanıcı önerilen planı onayladı, plan takvime eklendi.");
     await sendMessage(chatId, tasks.length ? `✅ ${tasks.length} iş takvimde. Zamanı gelince saatine yazacağım.` : "Bu öneri zaten işlenmiş.");
     return;
   }
   if (action === "cancel") {
     await dropBatch(user, id);
-    await sendMessage(chatId, "Tamam, vazgeçtim.");
+    await note(user, "Kullanıcı önerilen planı reddetti.");
+    await sendMessage(chatId, "Tamam, vazgeçtim. Neyi değiştirelim?");
     return;
   }
   if (action === "tomorrow") {
@@ -229,6 +294,13 @@ async function handleCallback(q: NonNullable<TgUpdate["callback_query"]>) {
   switch (action) {
     case "started":
       if (task.status !== "scheduled") return;
+      if (task.kind === "gunluk") {
+        // Günlük işler kronometreye ve çalışma hedefine sayılmaz
+        await cancelForTask(task.id, ["prep", "start", "nudge"]);
+        await updateTask(task.id, { status: "started", started_at: new Date().toISOString() });
+        await sendMessage(chatId, `👍 Kolay gelsin: ${task.title}`, kb.checkin(task.id));
+        return;
+      }
       await startTimer(user, { taskId: task.id, source: "telegram" });
       await sendMessage(
         chatId,

@@ -7,6 +7,8 @@ type Status = {
   bot_kullanici_adi?: string | null;
   google?: boolean;
   google_yonlendirme?: string;
+  gemini?: boolean;
+  yapay_zeka?: string;
 };
 
 const box: React.CSSProperties = { maxWidth: 560, margin: "0 auto", padding: "32px 16px", fontFamily: "system-ui", lineHeight: 1.5 };
@@ -19,6 +21,7 @@ export default function Kurulum() {
   const [token, setToken] = useState("");
   const [gid, setGid] = useState("");
   const [gsecret, setGsecret] = useState("");
+  const [gkey, setGkey] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -38,6 +41,7 @@ export default function Kurulum() {
       setToken("");
       setGid("");
       setGsecret("");
+      setGkey("");
       load();
     }
   }
@@ -85,6 +89,22 @@ export default function Kurulum() {
             <input aria-label="İstemci kimliği" value={gid} onChange={(e) => setGid(e.target.value)} placeholder="…apps.googleusercontent.com" autoComplete="off" style={input} />
             <input aria-label="İstemci gizli anahtarı" value={gsecret} onChange={(e) => setGsecret(e.target.value)} placeholder="İstemci gizli anahtarı" autoComplete="off" style={input} />
             <button disabled={busy || !gid || !gsecret} style={button}>{busy ? "Kaydediliyor…" : "Google'ı kaydet"}</button>
+          </form>
+        )}
+      </section>
+
+      <section style={section}>
+        <h2>3. Yapay zeka asistanı (Gemini, ücretsiz)</h2>
+        {status.gemini ? (
+          <p>✅ Asistan bağlı: {status.yapay_zeka}. Bota normal sohbet eder gibi yazabilirsiniz.</p>
+        ) : (
+          <form onSubmit={(e) => { e.preventDefault(); send({ geminiKey: gkey }); }} style={{ display: "grid", gap: 12 }}>
+            <p>
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a> adresinde
+              Google hesabınızla <b>Create API key</b> deyip oluşan anahtarı yapıştırın. Ücretsiz katmanda kart gerekmez.
+            </p>
+            <input aria-label="Gemini API anahtarı" value={gkey} onChange={(e) => setGkey(e.target.value)} placeholder="AIza…" autoComplete="off" style={input} />
+            <button disabled={busy || !gkey} style={button}>{busy ? "Deneniyor…" : "Asistanı bağla"}</button>
           </form>
         )}
       </section>

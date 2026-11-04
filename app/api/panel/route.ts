@@ -4,12 +4,16 @@ import { config } from "@/lib/config";
 import { db, getUserById, must } from "@/lib/db";
 import { env } from "@/lib/env";
 import { connectLink, deleteEvent, patchEvent } from "@/lib/google";
-import { buildProposal, commitBatch, dropBatch } from "@/lib/planner";
+import { buildProposal, commitBatch, dropAllProposed, dropBatch } from "@/lib/planner";
+import { chat, history, note } from "@/lib/assistant";
+import { aiEnabled } from "@/lib/gemini";
 import { cancelForTask, resetDaily } from "@/lib/reminders";
 import { sessionUser } from "@/lib/session";
 import { isValidHM, iso } from "@/lib/time";
 import { activeEntry, dayStart, startTimer, stopTimer, totals, weekStart } from "@/lib/timer";
 import type { Task, User } from "@/lib/types";
+import crypto from "node:crypto";
+import { hashPassword, normalizeLogin } from "@/lib/password";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,6 +32,22 @@ async function auth(req: Request): Promise<User | null> {
   }
 }
 
+/** Telegram'a bağlanmamış web hesabı için t.me/BOT?start=KOD bağlantısı (24 saat geçerli) */
+async function linkUrl(user: User, bot: string | undefined): Promise<string | null> {
+  if (user.telegram_chat_id || !bot) return null;
+  let code = user.link_code;
+  if (!code || !user.link_expires || Date.parse(user.link_expires) < Date.now() + 3_600_000) {
+    code = crypto.randomBytes(12).toString("base64url");
+    must(
+      await db()
+        .from("users")
+        .update({ link_code: code, link_expires: new Date(Date.now() + 24 * 3_600_000).toISOString() })
+        .eq("id", user.id),
+    );
+  }
+  return `https://t.me/${bot}?start=${code}`;
+}
+
 async function state(user: User) {
   const now = DateTime.now().setZone(user.tz);
   const tasks = must(
@@ -44,7 +64,13 @@ async function state(user: User) {
     await db().from("tasks").select("*").eq("user_id", user.id).eq("status", "inbox").order("created_at"),
   ) as Task[];
   const cfg = await config();
-  const [active, today, week] = await Promise.all([activeEntry(user), totals(user, dayStart(user)), totals(user, weekStart(user))]);
+  const [active, today, week, ai] = await Promise.all([
+    activeEntry(user),
+    totals(user, dayStart(user)),
+    totals(user, weekStart(user)),
+    aiEnabled(),
+  ]);
+  const chatLog = ai ? (await history(user)).filter((m) => !m.content.startsWith("(Sistem notu")) : [];
   return {
     timer: {
       active,
@@ -64,13 +90,18 @@ async function state(user: User) {
       daily_goal_minutes: user.daily_goal_minutes,
       weekly_goal_minutes: user.weekly_goal_minutes,
       exam_date: user.exam_date,
+      login_name: user.login_name,
+      has_password: Boolean(user.password_hash),
     },
+    telegram: { linked: Boolean(user.telegram_chat_id), linkUrl: await linkUrl(user, cfg.bot_username) },
     google: {
       available: env.hasGoogle,
       connected: Boolean(user.google_refresh_token),
       connectUrl: env.hasGoogle ? connectLink(user.id) : null,
     },
     bot: cfg.bot_username ?? null,
+    ai,
+    chat: chatLog.map((m) => ({ role: m.role, text: m.content.replace(/\n\[Önerilen plan:[\s\S]*\]$/, ""), at: m.created_at })),
     tasks,
     inbox,
   };
@@ -94,6 +125,8 @@ type Body = {
     daily_goal_minutes?: number;
     weekly_goal_minutes?: number;
     exam_date?: string | null;
+    login_name?: string;
+    password?: string;
   };
 };
 
@@ -111,11 +144,31 @@ export async function POST(req: Request) {
       const p = await buildProposal(user, tasks, b.day === "tomorrow" ? "tomorrow" : "auto");
       return json({ proposal: { batchId: p.batchId, label: p.label, placed: p.placed, unplaced: p.unplaced } });
     }
+    case "chat": {
+      const text = String(b.text ?? "").trim().slice(0, 2000);
+      if (!text) return json({ error: "Mesaj boş." }, 400);
+      if (!(await aiEnabled())) return json({ error: "Yapay zeka asistanı henüz bağlı değil (kurulum sayfası, 3. bölüm)." }, 400);
+      try {
+        const res = await chat(user, text);
+        let proposal = null;
+        if (res.plan) {
+          await dropAllProposed(user);
+          const p = await buildProposal(user, res.plan.items, res.plan.day);
+          proposal = { batchId: p.batchId, label: p.label, placed: p.placed, unplaced: p.unplaced };
+        }
+        return json({ ...(await state(user)), proposal });
+      } catch (e) {
+        console.error("Asistan hatası", e);
+        const busy = (e as { status?: number }).status === 429;
+        return json({ error: busy ? "Yapay zeka kotası şu an dolu, birkaç dakika sonra tekrar dene." : "Asistana şu an ulaşılamadı, biraz sonra tekrar dene." }, 503);
+      }
+    }
     case "commit":
-      await commitBatch(user, String(b.batchId));
+      if ((await commitBatch(user, String(b.batchId))).length) await note(user, "Kullanıcı önerilen planı onayladı, plan takvime eklendi.");
       return json(await state(user));
     case "discard":
       await dropBatch(user, String(b.batchId));
+      await note(user, "Kullanıcı önerilen planı reddetti.");
       return json(await state(user));
 
     case "done":
@@ -173,8 +226,20 @@ export async function POST(req: Request) {
         if (s.exam_date && !/^\d{4}-\d{2}-\d{2}$/.test(s.exam_date)) return json({ error: "Sınav tarihi hatalı" }, 400);
         patchNull.exam_date = s.exam_date || null;
       }
+      if (s.login_name && s.login_name.trim().toLocaleLowerCase("tr") !== user.login_name) {
+        const name = normalizeLogin(s.login_name);
+        if (!name) return json({ error: "Kullanıcı adı 3–30 karakter olmalı; harf, rakam, nokta, tire kullanılabilir." }, 400);
+        const taken = must(await db().from("users").select("id").eq("login_name", name).neq("id", user.id).maybeSingle());
+        if (taken) return json({ error: "Bu kullanıcı adı alınmış." }, 409);
+        patch.login_name = name;
+      }
+      if (s.password) {
+        if (s.password.length < 6) return json({ error: "Şifre en az 6 karakter olmalı." }, 400);
+        if (!patch.login_name && !user.login_name) return json({ error: "Şifreyle birlikte bir kullanıcı adı da belirleyin." }, 400);
+        patch.password_hash = hashPassword(s.password);
+      }
       if (Object.keys(patchNull).length) must(await db().from("users").update(patchNull).eq("id", user.id));
-      must(await db().from("users").update(patch).eq("id", user.id));
+      if (Object.keys(patch).length) must(await db().from("users").update(patch).eq("id", user.id));
       const fresh = await getUserById(user.id);
       if (patch.morning_time) await resetDaily(fresh, "morning");
       if (patch.evening_time) await resetDaily(fresh, "evening");

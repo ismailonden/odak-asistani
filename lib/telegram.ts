@@ -16,7 +16,9 @@ async function call<T = unknown>(method: string, body: Record<string, unknown>):
   return data.result;
 }
 
-export function sendMessage(chatId: number, text: string, keyboard?: Keyboard) {
+/** chatId yoksa (sadece web'den kullanılan hesap) sessizce geçer. */
+export async function sendMessage(chatId: number | null, text: string, keyboard?: Keyboard) {
+  if (!chatId) return null;
   return call("sendMessage", {
     chat_id: chatId,
     text,
